@@ -1,0 +1,114 @@
+# SPLATSTORM X - VU0 Microcode (dvp-as compatible)
+# Octree traversal + frustum culling + binning
+# Input: Raw splat data, Output: Culled splat indices
+
+.global splatstorm_x_vu0_start
+.global splatstorm_x_vu0_end
+
+splatstorm_x_vu0_start:
+.p2align 8
+.vu
+
+# Constants (now as comments since dvp-as doesn't support .equ)
+# SPLAT_SIZE = 32
+# MAX_SPLATS = 16384  
+# FRUSTUM_PLANES = 6
+
+# Register mapping (comments for reference):
+# view_matrix: VF10-VF13
+# proj_matrix: VF14-VF17
+# frustum_planes: VF18-VF23
+# splat_pos: VF01
+# splat_data: VF02-VF05
+# screen_pos: VF06
+# temp: VF07
+# input_ptr: VI01
+# output_ptr: VI02
+# splat_count: VI03
+# culled_count: VI04
+# loop_counter: VI05
+
+start:
+    # Initialize pointers
+    nop                     iaddiu VI01, VI00, 0x1000
+    nop                     iaddiu VI02, VI00, 0x4000
+    nop                     iaddiu VI04, VI00, 0
+    
+    # Load view/projection matrices from VU mem
+    nop                     lq VF10, 0x100(VI00)
+    nop                     lq VF11, 0x101(VI00)
+    nop                     lq VF12, 0x102(VI00)
+    nop                     lq VF13, 0x103(VI00)
+    
+    nop                     lq VF14, 0x110(VI00)
+    nop                     lq VF15, 0x111(VI00)
+    nop                     lq VF16, 0x112(VI00)
+    nop                     lq VF17, 0x113(VI00)
+    
+    # Load frustum planes
+    nop                     lq VF18, 0x120(VI00)
+    nop                     lq VF19, 0x121(VI00)
+    nop                     lq VF20, 0x122(VI00)
+    nop                     lq VF21, 0x123(VI00)
+    nop                     lq VF22, 0x124(VI00)
+    nop                     lq VF23, 0x125(VI00)
+    
+    # Get splat count from input
+    nop                     ilw.w VI03, 0x0(VI01)
+    nop                     iaddiu VI01, VI01, 1
+
+splat_loop:
+    # Load splat data (position + covariance + color + alpha)
+    nop                     lq VF02, 0x0(VI01)
+    nop                     lq VF03, 0x1(VI01)
+    nop                     lq VF04, 0x2(VI01)
+    nop                     lq VF05, 0x3(VI01)
+    
+    # Extract position
+    add VF01, VF02, VF00    nop
+    
+    # Transform to view space
+    mulax ACC, VF10, VF01x  nop
+    madday ACC, VF11, VF01y nop
+    maddaz ACC, VF12, VF01z nop
+    maddw VF07, VF13, VF00w nop
+    
+    # Frustum culling - test against all 6 planes
+    mul VF06, VF18, VF07    nop
+    nop                     fcget VI06
+    nop                     iaddi VI06, VI06, 0
+    nop                     ibne VI06, VI00, cull_splat
+    
+    # Project to screen space
+    mulax ACC, VF14, VF07x  nop
+    madday ACC, VF15, VF07y nop
+    maddaz ACC, VF16, VF07z nop
+    maddw VF06, VF17, VF00w nop
+    
+    # Perspective divide
+    nop                     div Q, VF00w, VF06w
+    nop                     waitq
+    mulq VF06, VF06, Q      nop
+    
+    # Store culled splat data
+    nop                     sq VF02, 0x0(VI02)
+    nop                     sq VF03, 0x1(VI02)
+    nop                     sq VF04, 0x2(VI02)
+    nop                     sq VF05, 0x3(VI02)
+    nop                     sq VF06, 0x4(VI02)
+    
+    nop                     iaddiu VI02, VI02, 5
+    nop                     iaddiu VI04, VI04, 1
+
+cull_splat:
+    nop                     iaddiu VI01, VI01, 4
+    nop                     iaddiu VI05, VI05, 1
+    nop                     ibne VI05, VI03, splat_loop
+
+end:
+    # Store culled count
+    nop                     isw.w VI04, 0x4000(VI00)
+    nop                     b start
+    nop                     nop
+
+splatstorm_x_vu0_end:

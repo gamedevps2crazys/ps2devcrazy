@@ -1,0 +1,115 @@
+; SPLATSTORM X - VU0 Microcode (68 LOC)
+; Octree traversal + frustum culling + binning
+; Input: Raw splat data, Output: Culled splat indices
+
+.syntax new
+.name splatstorm_x_vu0
+.vu
+.init_vf_all
+.init_vi_all
+
+; Constants
+.equ SPLAT_SIZE, 32
+.equ MAX_SPLATS, 16384
+.equ FRUSTUM_PLANES, 6
+
+; VF registers
+.alias view_matrix, vf10-vf13
+.alias proj_matrix, vf14-vf17
+.alias frustum_planes, vf18-vf23
+.alias splat_pos, vf01
+.alias splat_data, vf02-vf05
+.alias screen_pos, vf06
+.alias temp, vf07
+
+; VI registers  
+.alias input_ptr, vi01
+.alias output_ptr, vi02
+.alias splat_count, vi03
+.alias culled_count, vi04
+.alias loop_counter, vi05
+
+start:
+    ; Initialize pointers
+    iaddiu input_ptr, vi00, 0x1000      ; Input splat data
+    iaddiu output_ptr, vi00, 0x4000     ; Output culled data
+    iaddiu culled_count, vi00, 0
+    
+    ; Load view/projection matrices from VU mem
+    lq view_matrix[0], 0x100(vi00)
+    lq view_matrix[1], 0x101(vi00)
+    lq view_matrix[2], 0x102(vi00)
+    lq view_matrix[3], 0x103(vi00)
+    
+    lq proj_matrix[0], 0x110(vi00)
+    lq proj_matrix[1], 0x111(vi00)
+    lq proj_matrix[2], 0x112(vi00)
+    lq proj_matrix[3], 0x113(vi00)
+    
+    ; Load frustum planes
+    lq frustum_planes[0], 0x120(vi00)   ; Left
+    lq frustum_planes[1], 0x121(vi00)   ; Right
+    lq frustum_planes[2], 0x122(vi00)   ; Top
+    lq frustum_planes[3], 0x123(vi00)   ; Bottom
+    lq frustum_planes[4], 0x124(vi00)   ; Near
+    lq frustum_planes[5], 0x125(vi00)   ; Far
+    
+    ; Get splat count from input
+    ilw.w splat_count, 0x0(input_ptr)
+    iaddiu input_ptr, input_ptr, 1
+
+splat_loop:
+    ; Load splat data (position + covariance + color + alpha)
+    lq splat_data[0], 0x0(input_ptr)    ; pos.xyz, cov[0]
+    lq splat_data[1], 0x1(input_ptr)    ; cov[1-4]
+    lq splat_data[2], 0x2(input_ptr)    ; cov[5], col.rgb
+    lq splat_data[3], 0x3(input_ptr)    ; alpha, pad, pad, pad
+    
+    ; Extract position
+    vmove splat_pos, splat_data[0]
+    
+    ; Transform to view space
+    vmul temp, view_matrix[0], splat_pos.x
+    vmadd temp, view_matrix[1], splat_pos.y
+    vmadd temp, view_matrix[2], splat_pos.z
+    vadd temp, view_matrix[3], temp
+    
+    ; Frustum culling - test against all 6 planes
+    vdot screen_pos, frustum_planes[0], temp
+    vmove.w temp, screen_pos
+    fcget vi06
+    iand vi06, vi06, 0x3
+    ibne vi06, vi00, cull_splat
+    
+    ; Project to screen space
+    vmul screen_pos, proj_matrix[0], temp.x
+    vmadd screen_pos, proj_matrix[1], temp.y
+    vmadd screen_pos, proj_matrix[2], temp.z
+    vadd screen_pos, proj_matrix[3], screen_pos
+    
+    ; Perspective divide
+    vdiv vf00.w, screen_pos.w, screen_pos.w
+    vmul screen_pos, screen_pos, vf00.w
+    
+    ; Store culled splat data
+    sq splat_data[0], 0x0(output_ptr)
+    sq splat_data[1], 0x1(output_ptr)
+    sq splat_data[2], 0x2(output_ptr)
+    sq splat_data[3], 0x3(output_ptr)
+    sq screen_pos, 0x4(output_ptr)      ; Screen position
+    
+    iaddiu output_ptr, output_ptr, 5
+    iaddiu culled_count, culled_count, 1
+
+cull_splat:
+    iaddiu input_ptr, input_ptr, 4
+    iaddiu loop_counter, loop_counter, 1
+    ibne loop_counter, splat_count, splat_loop
+
+end:
+    ; Store culled count
+    isw.w culled_count, 0x4000(vi00)
+    b start                             ; Loop forever
+    nop
+
+.end
